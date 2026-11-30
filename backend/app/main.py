@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
-from fastapi import FastAPI
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
@@ -21,6 +23,24 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class PersistMiddleware(BaseHTTPMiddleware):
+    """写请求成功返回后统一落盘，保证任何领域写操作都能跨重启恢复。
+
+    领域服务内部已显式 save（原子写、幂等），这里是跨模块组合操作的兜底：
+    GET/HEAD/OPTIONS 不落盘；非 2xx 响应视为业务失败也不落盘。
+    """
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        response = await call_next(request)
+        if request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"} and response.status_code < 400:
+            store.save()
+        return response
+
+
+app.add_middleware(PersistMiddleware)
+
 
 @app.get("/api/health")
 def health() -> dict[str, object]:

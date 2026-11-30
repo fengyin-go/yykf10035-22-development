@@ -1,7 +1,6 @@
-"""特情记录领域服务：特情分级、复盘联动与值班日志关联。"""
+"""特情记录领域服务：特情分级、复盘联动、证据交割回执关联与值班日志关联。"""
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 from app.services.base import BaseModuleService
@@ -12,11 +11,48 @@ class IncidentService(BaseModuleService):
     MODULE = "incident"
     ENTITY = "特情"
     OPERATION_TERM = "复核复盘"
-    LIST_FIELDS = ["特情类型", "发生时间", "影响程度", "处置措施", "记录人员", "复盘结论", "处置状态", "备注说明"]
+    LIST_FIELDS = ["特情编号", "特情类型", "发生时间", "影响程度", "处置措施", "记录人员",
+                   "复盘结论", "处置状态", "证据交割状态", "回执编号", "备注说明"]
     REQUIRED_FIELDS = ["特情类型", "发生时间", "影响程度"]
     STATUS_ORDER = ["草稿", "处置中", "已处置", "已复盘"]
     ACTION_RULES = {"复核复盘": "已复盘", "补充措施": "处置中", "关闭特情": "已复盘"}
     NEGATIVE_ACTIONS = []
+
+    def create_entry(self, values: dict[str, Any]) -> tuple[dict[str, Any] | None, list[str]]:
+        entry, missing = super().create_entry(values)
+        if entry is not None:
+            entry["特情编号"] = values.get("特情编号") or f"E{entry['id']:02d}"
+            entry["证据交割状态"] = "未交割"
+            entry["回执编号"] = "—"
+            store.save()
+        return entry, missing
+
+    def find_by_code(self, incident_code: str) -> dict[str, Any] | None:
+        """按特情编号（原请求号）定位特情，重启后仍可凭原号继续。"""
+        code = incident_code.strip()
+        for row in store.rows(self.MODULE):
+            if str(row.get("特情编号", "")).strip() == code:
+                return row
+        return None
+
+    def mark_handover_progress(
+        self,
+        incident_id: int,
+        handover_no: str,
+        status: str,
+    ) -> dict[str, Any] | None:
+        """接收证据交割回执的进度/审核结果，回写特情记录。
+
+        只有档案员按回执审核通过后才允许写入「证据交割办结」，
+        特情记录据此向调阅方展示证据是否已办结。
+        """
+        incident = store.find(self.MODULE, incident_id)
+        if incident is None:
+            return None
+        incident["证据交割状态"] = status
+        incident["回执编号"] = handover_no
+        store.save()
+        return incident
 
     def classify_impact_level(self, impact_desc: str) -> str:
         """对影响程度做智能分类：一级(严重)、二级(重大)、三级(一般)。"""
@@ -66,6 +102,7 @@ class IncidentService(BaseModuleService):
         new_anomaly = f"特情#{incident_id}:{incident.get('特情类型','')} [{incident.get('处置状态','')}]"
         log["运行异常"] = f"{existing}; {new_anomaly}" if existing else new_anomaly
         log["pending"] = True
+        store.save()
         return {"incident_id": incident_id, "linked": True, "shift_log_id": log["id"]}
 
     def get_resolved_incidents_for_archive(self) -> list[dict[str, Any]]:

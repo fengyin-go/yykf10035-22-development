@@ -12,11 +12,27 @@ class ArchiveService(BaseModuleService):
     MODULE = "archive"
     ENTITY = "归档记录"
     OPERATION_TERM = "审核归档"
-    LIST_FIELDS = ["归档编号", "情报类型", "原始数据", "归档日期", "保存期限", "归档人员", "归档状态", "备注说明"]
+    LIST_FIELDS = ["归档编号", "情报类型", "原始数据", "归档日期", "保存期限", "归档人员",
+                   "归档状态", "回执编号", "特情编号", "备注说明"]
     REQUIRED_FIELDS = ["归档编号", "情报类型", "原始数据"]
     STATUS_ORDER = ["草稿", "待审核", "已归档", "已调阅"]
     ACTION_RULES = {"审核归档": "已归档", "退回补充": "草稿", "办理调阅": "已调阅"}
     NEGATIVE_ACTIONS = []
+
+    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+        """证据交割归档必须按回执经专用审核接口办理，通用动作不得绕过回执。"""
+        entry = store.find(self.MODULE, entry_id)
+        if entry is not None and entry.get("回执编号") and entry.get("回执编号") != "—":
+            return None, "该归档关联证据交割回执，须在证据交割模块按回执办理审核与调阅"
+        result = super().run_action(entry_id, action)
+        return result
+
+    def get_access_catalog(self, archive_id: int) -> list[dict[str, Any]]:
+        """调阅清单只读返回已签收并开放调阅的材料，未收到的材料不会出现。"""
+        entry = store.find(self.MODULE, archive_id)
+        if entry is None:
+            return []
+        return [dict(item) for item in entry.get("调阅清单", [])]
 
     def archive_observation_records(self, station_code: str) -> list[dict[str, Any]]:
         """将已封存的观测记录打包归档。"""
@@ -44,6 +60,7 @@ class ArchiveService(BaseModuleService):
             }
             store.rows(self.MODULE).append(entry)
             archived.append(entry)
+        store.save()
         return archived
 
     def archive_quality_reports(self) -> list[dict[str, Any]]:
@@ -72,6 +89,7 @@ class ArchiveService(BaseModuleService):
             }
             store.rows(self.MODULE).append(entry)
             archived.append(entry)
+        store.save()
         return archived
 
     def get_expiring_archives(self, days_before_expiry: int = 30) -> list[dict[str, Any]]:
